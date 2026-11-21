@@ -14,7 +14,8 @@ services:
       - sqlite:////mlflow-data/mlflow.db
       - --artifacts-destination
       - /mlflow-artifacts
-      - --serve-artifacts
+      - --allowed-hosts
+      - "mlflow-server:5000,localhost:5000,127.0.0.1:5000"
     ports:
       - "5000:5000"
     volumes:
