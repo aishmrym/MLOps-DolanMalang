@@ -239,3 +239,49 @@ mlflow ui --backend-store-uri sqlite:///mlflow.db --port 5000
 ```
 
 Catatan reproduksibilitas: `mlflow.db` tidak ikut Git. Di lingkungan baru, jalankan `bash scripts/run_experiments.sh` lalu `python src/training/select_best.py` terlebih dahulu agar v1 terdaftar.
+
+## Orkestrasi Layanan ML dengan Docker Compose (LK-09)
+
+Sistem MLOps Dolan Malang dijalankan melalui tiga layanan yang saling terhubung menggunakan custom bridge network `mlops-network`.
+
+### Arsitektur layanan
+
+| Layanan | Fungsi | Port |
+|---|---|---|
+| `mlflow-server` | MLflow Tracking Server dan Model Registry | 5000 |
+| `trainer` | Training, quality gate, dan registrasi model ke alias `staging` | - |
+| `api` | REST API untuk prediksi menggunakan model dari MLflow | 8000 |
+
+### Menjalankan seluruh layanan
+
+Pastikan Docker Engine dan Docker Compose tersedia, lalu jalankan dari direktori utama repository:
+
+```bash
+docker compose up -d --build
+```
+
+### Mengakses layanan
+
+- MLflow UI: http://localhost:5000
+- Inference API: http://localhost:8000
+- API Documentation: http://localhost:8000/docs
+- API Health Check: http://localhost:8000/health
+- Informasi model aktif: http://localhost:8000/model
+
+### Memeriksa dan menghentikan layanan
+
+```bash
+docker compose ps
+docker compose logs
+docker compose down
+```
+
+### Jaringan dan penyimpanan
+
+Seluruh layanan terhubung melalui custom bridge network `mlops-network`. Komunikasi antarkontainer menggunakan nama layanan sebagai hostname, misalnya API mengakses MLflow melalui `http://mlflow-server:5000`.
+
+Urutan layanan diatur menggunakan `depends_on` dan health check. Trainer menunggu MLflow Server siap, sedangkan API menunggu proses trainer berhasil diselesaikan.
+
+Database MLflow dan artefak model disimpan pada persistent volumes `mlflow-db` dan `mlflow-artifacts`.
+
+Pengujian integrasi Docker Compose tersedia melalui workflow GitHub Actions `.github/workflows/lk09-docker-compose.yml`.

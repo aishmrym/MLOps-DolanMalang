@@ -1,0 +1,86 @@
+services:
+  mlflow-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      - mlflow
+      - server
+      - --host
+      - 0.0.0.0
+      - --port
+      - "5000"
+      - --backend-store-uri
+      - sqlite:////mlflow-data/mlflow.db
+      - --artifacts-destination
+      - /mlflow-artifacts
+      - --serve-artifacts
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow-db:/mlflow-data
+      - mlflow-artifacts:/mlflow-artifacts
+    networks:
+      - mlops-network
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
+
+  trainer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      - /bin/bash
+      - -c
+      - |
+        TRACKING_URI=http://mlflow-server:5000 RUN_NAME=compose-run bash scripts/ci_train.sh &&
+        python src/training/quality_gate.py --run-name compose-run --tracking-uri http://mlflow-server:5000 --strict &&
+        python src/training/register_staging.py --run-name compose-run --tracking-uri http://mlflow-server:5000
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow-server:5000
+    depends_on:
+      mlflow-server:
+        condition: service_healthy
+    networks:
+      - mlops-network
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      - uvicorn
+      - src.serving.api:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+    ports:
+      - "8000:8000"
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow-server:5000
+    depends_on:
+      mlflow-server:
+        condition: service_healthy
+      trainer:
+        condition: service_completed_successfully
+    networks:
+      - mlops-network
+    restart: unless-stopped
+
+volumes:
+  mlflow-db:
+  mlflow-artifacts:
+
+networks:
+  mlops-network:
+    driver: bridge

@@ -1,0 +1,11 @@
+mlflow
+pandas
+numpy
+scikit-learn
+lightgbm
+matplotlib
+pyyaml
+holidays
+fastapi
+uvicorn[standard]
+requests
