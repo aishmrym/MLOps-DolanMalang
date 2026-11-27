@@ -62,7 +62,7 @@ jobs:
               --tracking-uri http://mlflow-server:5000 \
               register --run-name lk10-production
 
-            VERSION=$(python -c "from mlflow import MlflowClient; c = MlflowClient(); versions = c.search_model_versions(\"name = 'dolan-malang-comfort-index'\"); print(max(versions, key=lambda v: int(v.version)).version)")
+            VERSION=1
 
             python src/training/registry_workflow.py \
               --tracking-uri http://mlflow-server:5000 \
