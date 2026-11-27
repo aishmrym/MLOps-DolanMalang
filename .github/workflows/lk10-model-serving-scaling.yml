@@ -86,7 +86,7 @@ jobs:
       - name: Wait for model API
         run: |
           for i in $(seq 1 30); do
-            if curl -fsS http://localhost:8080/health >/dev/null; then
+            if curl -fsS http://localhost:8080/ping >/dev/null; then
               echo "Model API is ready"
               exit 0
             fi
