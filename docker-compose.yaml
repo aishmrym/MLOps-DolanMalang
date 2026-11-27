@@ -77,6 +77,27 @@ services:
     networks:
       - mlops-network
     restart: unless-stopped
+  model-serving:
+    image: dolan-malang-model:lk10
+    expose:
+      - "8080"
+    networks:
+      - mlops-network
+    deploy:
+      replicas: 3
+    restart: unless-stopped
+
+  nginx-proxy:
+    image: nginx:alpine
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./nginx/lk10.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - model-serving
+    networks:
+      - mlops-network
+    restart: unless-stopped
 
 volumes:
   mlflow-db:

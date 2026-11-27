@@ -1,0 +1,147 @@
+name: LK-10 MLflow Model Serving and Scaling
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  model-serving-scaling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install MLflow CLI
+        run: |
+          python -m pip install --upgrade pip
+          pip install "mlflow>=3.0,<4.0"
+
+      - name: Check Docker
+        run: |
+          docker --version
+          docker compose version
+
+      - name: Build service images
+        run: docker compose build mlflow-server trainer
+
+      - name: Start MLflow server
+        run: docker compose up -d mlflow-server
+
+      - name: Wait for MLflow
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:5000/health; then
+              echo "MLflow is ready"
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose logs mlflow-server
+          exit 1
+
+      - name: Train and register Production model
+        run: |
+          docker compose run --rm --no-deps --entrypoint /bin/bash trainer -lc '
+            set -e
+            export MLFLOW_TRACKING_URI=http://mlflow-server:5000
+            export TRACKING_URI=http://mlflow-server:5000
+            export RUN_NAME=lk10-production
+
+            bash scripts/ci_train.sh
+
+            python src/training/quality_gate.py \
+              --run-name lk10-production \
+              --tracking-uri http://mlflow-server:5000 \
+              --strict
+
+            python src/training/registry_workflow.py \
+              --tracking-uri http://mlflow-server:5000 \
+              register --run-name lk10-production
+
+            VERSION=$(python -c "
+            from mlflow import MlflowClient
+            c = MlflowClient()
+            versions = c.search_model_versions(\"name='\''dolan-malang-comfort-index'\''\")
+            print(max(versions, key=lambda v: int(v.version)).version)
+            ")
+
+            python src/training/registry_workflow.py \
+              --tracking-uri http://mlflow-server:5000 \
+              promote "$VERSION" production
+          '
+
+      - name: Build MLflow model serving image
+        env:
+          MLFLOW_TRACKING_URI: http://localhost:5000
+        run: |
+          mlflow models build-docker \
+            --model-uri "models:/dolan-malang-comfort-index@production" \
+            --name dolan-malang-model:lk10 \
+            --env-manager local \
+            --install-mlflow
+
+      - name: Start three model replicas
+        run: |
+          docker compose up -d --no-build --scale model-serving=3 model-serving nginx-proxy
+
+      - name: Wait for model API
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/health >/dev/null; then
+              echo "Model API is ready"
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose ps
+          docker compose logs model-serving nginx-proxy
+          exit 1
+
+      - name: Test prediction endpoint
+        run: |
+          curl -fsS -X POST http://localhost:8080/invocations \
+            -H "Content-Type: application/json" \
+            -d '{
+              "dataframe_records": [{
+                "comfort_now": 70,
+                "comfort_lag_3h": 68,
+                "temperature_2m": 28,
+                "apparent_temperature": 30,
+                "relative_humidity_2m": 75,
+                "precipitation": 0,
+                "cloud_cover": 40,
+                "wind_speed_10m": 8,
+                "uv_index": 5,
+                "visibility": 10000,
+                "pm2_5": 15,
+                "pm10": 25,
+                "us_aqi": 50,
+                "elevation_m": 446,
+                "hour_sin": 0.5,
+                "hour_cos": 0.866,
+                "target_hour_sin": 0.707,
+                "target_hour_cos": 0.707,
+                "is_weekend": 1,
+                "is_holiday": 0
+              }]
+            }' | tee prediction-result.json
+
+      - name: Capture scaling evidence
+        if: always()
+        run: |
+          mkdir -p lk10-evidence
+          docker compose ps > lk10-evidence/docker-compose-ps.txt 2>&1 || true
+          docker compose logs --no-color model-serving > lk10-evidence/model-serving.log 2>&1 || true
+          cp prediction-result.json lk10-evidence/ 2>/dev/null || true
+
+      - name: Upload LK-10 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lk10-model-serving-scaling-evidence
+          path: lk10-evidence/
+          if-no-files-found: warn

@@ -284,4 +284,80 @@ Urutan layanan diatur menggunakan `depends_on` dan health check. Trainer menungg
 
 Database MLflow dan artefak model disimpan pada persistent volumes `mlflow-db` dan `mlflow-artifacts`.
 
-Pengujian integrasi Docker Compose tersedia melalui workflow GitHub Actions `.github/workflows/lk09-docker-compose.yml`.
+Pengujian integrasi Docker Compose tersedia melalui workflow GitHub Actions `.github/workflows/lk09-docker-compose.yml`.                                            `
+
+
+## MLflow Model Serving dan Simulasi Scaling (LK-10)
+
+LK-10 mengembangkan sistem MLOps Dolan Malang dengan menambahkan layanan model serving menggunakan MLflow Models serta simulasi scaling menggunakan Docker Compose. Model yang digunakan berasal dari MLflow Model Registry dengan alias `production`.
+
+### Persiapan Model
+
+Model dilatih dan dievaluasi melalui proses training dan quality gate. Model yang memenuhi kriteria evaluasi kemudian didaftarkan ke MLflow Model Registry dan dipromosikan ke alias `production`.
+
+MLflow Models digunakan untuk menjalankan model sebagai REST API, kemudian model dikemas menjadi Docker image agar dapat dijalankan dalam container terpisah.
+
+### Arsitektur Layanan
+
+| Layanan | Fungsi | Port |
+|---|---|---|
+| `mlflow-server` | MLflow Tracking Server dan Model Registry | 5000 |
+| `trainer` | Training dan evaluasi model | - |
+| `api` | REST API dari implementasi serving LK-09 | 8000 |
+| `model-serving` | Inference menggunakan model Production dari MLflow | 8080 (internal) |
+| `nginx-proxy` | Meneruskan request ke layanan model serving | 8080 |
+
+### Konfigurasi Scaling
+
+Layanan `model-serving` menggunakan konfigurasi tiga replica pada Docker Compose.
+
+```yaml
+model-serving:
+  image: dolan-malang-model:lk10
+  expose:
+    - "8080"
+  networks:
+    - mlops-network
+  deploy:
+    replicas: 3
+  restart: unless-stopped
+```
+
+Dengan konfigurasi tersebut, layanan model dapat dijalankan dalam tiga container yang terhubung melalui network `mlops-network`. Nginx digunakan sebagai reverse proxy agar request dapat dikirim melalui satu endpoint.
+
+### Menjalankan Layanan
+
+Untuk menjalankan tiga replica model serving beserta Nginx:
+
+```bash
+docker compose up -d --scale model-serving=3 model-serving nginx-proxy
+```
+
+Memeriksa container yang berjalan:
+
+```bash
+docker compose ps
+```
+
+Menghentikan seluruh layanan:
+
+```bash
+docker compose down
+```
+
+### Akses Inference API
+
+Layanan model serving dapat diakses melalui endpoint berikut:
+
+- Endpoint prediksi: `http://localhost:8080/invocations`
+- Endpoint health: `http://localhost:8080/health`
+
+Request prediksi menggunakan metode `POST` dengan format JSON. Data input berisi fitur cuaca, kualitas udara, kondisi lokasi, dan informasi waktu. API mengembalikan hasil prediksi berupa nilai indeks kenyamanan lokasi Dolan Malang.
+
+### Pengujian dan Otomatisasi
+
+Proses training, quality gate, registrasi model Production, pembuatan Docker image, dan simulasi scaling dijalankan melalui GitHub Actions.
+
+Workflow LK-10 tersedia pada file `.github/workflows/lk10-model-serving-scaling.yml` dan dapat dijalankan secara manual melalui menu **Actions** pada GitHub.
+
+Hasil pengujian inference API dan informasi container disimpan sebagai artifact dengan nama `lk10-model-serving-scaling-evidence`.
