@@ -5,6 +5,8 @@ import pandas as pd
 import requests
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
+from prometheus_client import Counter, Gauge, Histogram, make_asgi_app
+import time
 
 from src.training.select_best import REGISTERED_MODEL_NAME
 from src.training.train import FEATURE_COLUMNS
@@ -17,6 +19,45 @@ app = FastAPI(
     description="API prediksi indeks kenyamanan Dolan Malang",
     version="1.0.0",
 )
+
+
+# Prometheus metrics
+REQUEST_COUNT = Counter(
+    "dolanmalang_requests_total",
+    "Total HTTP requests",
+    ["method", "endpoint", "status"],
+)
+REQUEST_LATENCY = Histogram(
+    "dolanmalang_request_latency_seconds",
+    "HTTP request latency in seconds",
+    ["method", "endpoint"],
+)
+PREDICTION_VALUE = Gauge(
+    "dolanmalang_prediction_value",
+    "Most recent model prediction",
+)
+
+@app.middleware("http")
+async def observe_requests(request, call_next):
+    if request.url.path == "/metrics":
+        return await call_next(request)
+
+    start_time = time.perf_counter()
+    status = "500"
+    try:
+        response = await call_next(request)
+        status = str(response.status_code)
+        return response
+    finally:
+        elapsed = time.perf_counter() - start_time
+        REQUEST_COUNT.labels(
+            request.method, request.url.path, status
+        ).inc()
+        REQUEST_LATENCY.labels(
+            request.method, request.url.path
+        ).observe(elapsed)
+
+app.mount("/metrics", make_asgi_app())
 
 
 class PredictionRequest(BaseModel):
@@ -80,6 +121,7 @@ def predict(request: PredictionRequest):
             columns=FEATURE_COLUMNS,
         )
         prediction = load_model().predict(data)
+        PREDICTION_VALUE.set(float(prediction[0]))
         return {
             "prediction": float(prediction[0]),
             "model_name": REGISTERED_MODEL_NAME,

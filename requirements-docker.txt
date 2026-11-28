@@ -9,3 +9,4 @@ holidays
 fastapi
 uvicorn[standard]
 requests
+prometheus-client

@@ -1,0 +1,156 @@
+name: LK-11 Observability and Dashboard
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  observability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check Docker
+        run: |
+          docker --version
+          docker compose version
+
+      - name: Build application images
+        run: docker compose build mlflow-server trainer api
+
+      - name: Start MLflow and monitoring services
+        run: |
+          docker compose up -d mlflow-server prometheus grafana cadvisor
+
+      - name: Wait for MLflow
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:5000/health; then
+              echo "MLflow is ready"
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose logs mlflow-server
+          exit 1
+
+      - name: Train and register staging model
+        run: |
+          docker compose run --rm --no-deps trainer
+
+      - name: Start inference API
+        run: |
+          docker compose up -d --no-deps api
+
+      - name: Wait for API
+        run: |
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8000/health; then
+              echo "Inference API is ready"
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose logs api
+          exit 1
+
+      - name: Generate API traffic and predictions
+        run: |
+          mkdir -p lk11-evidence
+
+          for i in $(seq 1 10); do
+            curl -fsS http://localhost:8000/health \
+              >> lk11-evidence/api-health.json
+            echo >> lk11-evidence/api-health.json
+          done
+
+          for i in $(seq 1 10); do
+            VALUE=$((65 + i))
+            curl -fsS -X POST http://localhost:8000/predict \
+              -H "Content-Type: application/json" \
+              -d "{
+                \"features\": {
+                  \"comfort_now\": $VALUE,
+                  \"comfort_lag_3h\": 68,
+                  \"temperature_2m\": 28,
+                  \"apparent_temperature\": 30,
+                  \"relative_humidity_2m\": 75,
+                  \"precipitation\": 0,
+                  \"cloud_cover\": 40,
+                  \"wind_speed_10m\": 8,
+                  \"uv_index\": 5,
+                  \"visibility\": 10000,
+                  \"pm2_5\": 15,
+                  \"pm10\": 25,
+                  \"us_aqi\": 50,
+                  \"elevation_m\": 446,
+                  \"hour_sin\": 0.5,
+                  \"hour_cos\": 0.866,
+                  \"target_hour_sin\": 0.707,
+                  \"target_hour_cos\": 0.707,
+                  \"is_weekend\": 1,
+                  \"is_holiday\": 0
+                }
+              }" >> lk11-evidence/predictions.json
+            echo >> lk11-evidence/predictions.json
+          done
+
+      - name: Wait for Prometheus scraping
+        run: |
+          sleep 15
+          curl -fsS http://localhost:9090/-/healthy \
+            > lk11-evidence/prometheus-health.txt
+
+          curl -fsS http://localhost:9090/api/v1/targets \
+            > lk11-evidence/prometheus-targets.json
+
+          curl -fsS -G http://localhost:9090/api/v1/query \
+            --data-urlencode 'query=up' \
+            > lk11-evidence/prometheus-up-query.json
+
+          curl -fsS -G http://localhost:9090/api/v1/query \
+            --data-urlencode 'query=dolanmalang_requests_total' \
+            > lk11-evidence/api-request-metrics.json
+
+          curl -fsS -G http://localhost:9090/api/v1/query \
+            --data-urlencode 'query=dolanmalang_prediction_value' \
+            > lk11-evidence/prediction-metrics.json
+
+      - name: Check Grafana
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/api/health; then
+              echo "Grafana is ready"
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose logs grafana
+          exit 1
+
+      - name: Capture LK-11 evidence
+        if: always()
+        run: |
+          mkdir -p lk11-evidence
+          docker compose ps > lk11-evidence/docker-compose-ps.txt 2>&1 || true
+          docker compose logs --no-color api > lk11-evidence/api.log 2>&1 || true
+          docker compose logs --no-color prometheus > lk11-evidence/prometheus.log 2>&1 || true
+          docker compose logs --no-color grafana > lk11-evidence/grafana.log 2>&1 || true
+          docker compose logs --no-color cadvisor > lk11-evidence/cadvisor.log 2>&1 || true
+
+      - name: Upload LK-11 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lk11-observability-evidence
+          path: lk11-evidence/
+          if-no-files-found: warn
+
+      - name: Stop services
+        if: always()
+        run: docker compose down
